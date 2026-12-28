@@ -171,6 +171,8 @@ class HomeScreen(private val host: Host) : Screen {
     private enum class Warning { NONE, LOCATION, GPS_OFF }
 
     init {
+        // Studio & Hub quick launcher + connection chip
+        bar.addAction("palette", "Studio & Hub") { CompanionHubSheet.show(host) }
         // The chip's pill ends on the 16 dp margin like the title starts on it (bar end padding 8 + 8).
         bar.trailing.addView(chip, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = ctx.dp(Spacing.S) })
         bar.title = host.scooterName

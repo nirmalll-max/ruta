@@ -216,9 +216,12 @@ def main():
     types = [int(v, 16) for v in re.findall(r"foregroundServiceType\(0x[0-9a-f]+\)=\(type 0x11\)0x([0-9a-f]+)", manifest)]
     expect(any(t & FGS_CONNECTED_DEVICE and t & FGS_LOCATION for t in types),
            f"RideService foregroundServiceType must be connectedDevice|location (found {[hex(t) for t in types]})")
-    for word in ("com.hero", "appComponentFactory", "AppCompat", "androidx", "E: provider",
+    for word in ("com.hero", "appComponentFactory", "AppCompat", "androidx",
                  "requiredSplitTypes", "isSplitRequired", "com.android.vending.splits", "VidaApplication"):
         expect(word not in manifest, f"unexpected manifest content: {word}")
+    providers = re.findall(r'E: provider[\s\S]*?android:name\([^)]+\)="([^"]+)"', manifest)
+    unexpected_providers = [p for p in providers if p != f"{CODE_PACKAGE}.RutaFileProvider"]
+    expect(not unexpected_providers, f"unexpected manifest provider(s): {unexpected_providers}")
     for permission in BLOCKED_PERMISSIONS:
         expect(permission not in manifest, f"sideload-blocked capability: {permission}")
 

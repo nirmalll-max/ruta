@@ -363,6 +363,8 @@ class MainActivity : Activity(), Host {
         else registerReceiver(bluetoothReceiver, filter)
         // Now playing, calls and counts while Ruta is in front (the scooter link holds it while connected).
         PhoneBridge.start(this, this)
+        MediaArtworkBridge.start(this)
+        PhysicsMonitor.start(this)
         Alerts.inApp = alertSink
         foreground()?.let { (name, screen) -> screenCall(name, "show", Unit) { screen.onShow() } }
         render()
@@ -388,6 +390,7 @@ class MainActivity : Activity(), Host {
         if (Alerts.inApp === alertSink) Alerts.inApp = null
         runCatching { unregisterReceiver(bluetoothReceiver) }
         foreground()?.let { (name, screen) -> screenCall(name, "hide", Unit) { screen.onHide() } }
+        PhysicsMonitor.stop()
         PhoneBridge.stop(this)
         super.onStop()
     }
@@ -487,6 +490,10 @@ class MainActivity : Activity(), Host {
         PhoneBridge.stop(iqubeOwner)
         if (::adapter.isInitialized) connection.close()
         NavBridge.stop()
+        MediaArtworkBridge.stop()
+        PhysicsMonitor.stop()
+        EvSoundSynth.stop()
+        VoiceAssistant.release()
         handler.removeCallbacksAndMessages(null)
         ui.cancel()
         super.onDestroy()
@@ -1937,6 +1944,8 @@ class MainActivity : Activity(), Host {
     @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (ClusterStudioDialog.handleActivityResult(this, requestCode, resultCode, data)) return
+        if (VoiceAssistant.handleActivityResult(this, requestCode, resultCode, data)) return
         if (requestCode != REQUEST_EXPORT || resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         // Demo mode started or ended while the file picker was open: the file name no longer matches.
@@ -2246,6 +2255,23 @@ class MainActivity : Activity(), Host {
             group.addView(row)
         }
         content.addView(group, params(Spacing.L))
+        // Quick-switch pills for cinematic speedometer themes + full M8 Demo Suite
+        val quickPills = row()
+        quickPills.addView(tonalButton("Crimson Rain") {
+            ClusterThemeConfig.save(this, ClusterThemeConfig.load(this).copy(preset = GaugePreset.CRIMSON_RAIN, accentColor = 0xFFFF1F2A.toInt()))
+            sheet?.dismiss()
+            ClusterStudioDialog.show(this)
+        }, weighted())
+        quickPills.addView(tonalButton("Inverted Neon") {
+            ClusterThemeConfig.save(this, ClusterThemeConfig.load(this).copy(preset = GaugePreset.INVERTED_NEON, accentColor = 0xFF29E8D9.toInt()))
+            sheet?.dismiss()
+            ClusterStudioDialog.show(this)
+        }, weighted(start = Spacing.S))
+        content.addView(quickPills, params(Spacing.M))
+        content.addView(tonalButton("Open Studio & Demo Test Suite", "tune") {
+            sheet?.dismiss()
+            CompanionHubSheet.show(this)
+        }, params(Spacing.S))
         content.addView(actionButton("Exit demo", ButtonVariant.TONAL, "close", ButtonSize.MEDIUM) {
             sheet?.dismiss()
             setDemo(null)
@@ -2438,11 +2464,77 @@ class MainActivity : Activity(), Host {
         handler.post(renderTask)
     }
 
+    private var widgetLastUpdateMs = 0L
+
     private fun tick() {
         // Ride tracking samples the link phase; feed it even while Ruta is in the background.
         RideInputs.link(current.phase)
         if (current.phase == LinkPhase.READY) RideInputs.range(scooterRangeKm())
         if (Demo.active) { Demo.update(); saveDemoCharge() }
+
+        // Publish unified telemetry snapshot to AppTelemetryHub (M1-M8 single source of truth)
+        val now = System.currentTimeMillis()
+        val bat = battery
+        val rd = ride
+        val sweepActive = Demo.active && AppTelemetryHub.demoSweepOverride
+        val rawSpeed = speedKmh ?: 0.0
+        val effectiveSpeed = if (sweepActive) {
+            val phase = ((SystemClock.elapsedRealtime() % 14_000L) / 14_000.0) * 2.0 * kotlin.math.PI
+            ((1.0 - kotlin.math.cos(phase)) * 0.5) * 90.0
+        } else {
+            rawSpeed
+        }
+        val parkSpot = Parking.stored(this)
+        val snap = TelemetrySnapshot(
+            timestampMs = now,
+            demo = Demo.active,
+            linkPhase = linkPhase,
+            linkLive = link.live,
+            deviceName = link.deviceName,
+            speedKmh = effectiveSpeed,
+            hasSpeed = sweepActive || speedKmh != null,
+            frontSoc = bat.pack1.soc,
+            rearSoc = bat.pack2.soc,
+            totalSoc = bat.total.soc ?: listOfNotNull(bat.pack1.soc, bat.pack2.soc).takeIf { it.isNotEmpty() }?.average(),
+            rangeKm = range?.km,
+            rangeEstimated = range?.estimated ?: true,
+            tempC = bat.total.temperatureC,
+            frontTempC = bat.pack1.temperatureC,
+            rearTempC = bat.pack2.temperatureC,
+            healthPct = bat.total.health,
+            odometerKm = odometerKm,
+            driveState = driveState,
+            riding = rd.riding || sweepActive,
+            charging = rd.charging != null,
+            chargePercentPerHour = rd.charging?.percentPerHour,
+            chargeStartSoc = rd.charging?.socStart,
+            rideModeName = AppTelemetryHub.manualRideMode,
+            ignitionOn = vehicle?.ignitionOn,
+            lat = AppTelemetryHub.current.lat ?: parkSpot?.lat,
+            lng = AppTelemetryHub.current.lng ?: parkSpot?.lng,
+            altitudeM = AppTelemetryHub.current.altitudeM,
+            accuracyM = AppTelemetryHub.current.accuracyM,
+            efficiencyKmPerPct = range?.kmPerPercent ?: efficiency.kmPerPercent,
+            leanAngleDeg = PhysicsMonitor.leanDeg,
+            gForceX = PhysicsMonitor.gx,
+            gForceY = PhysicsMonitor.gy,
+            gForceZ = PhysicsMonitor.gz,
+            slopePct = PhysicsMonitor.slopePct,
+            parkedTimeMs = parkSpot?.time ?: 0L,
+            parkedPlace = parkSpot?.place,
+            isStale = !bat.fresh
+        )
+        AppTelemetryHub.publish(snap)
+        DiagnosticsLogger.observe(this, snap)
+        PhysicsMonitor.updateFromTelemetry(effectiveSpeed, snap.lat, snap.lng, snap.altitudeM)
+        SafetyManager.checkTelemetry(this, snap)
+        EvSoundSynth.setSpeed(effectiveSpeed)
+        MediaArtworkBridge.refresh()
+        if (now - widgetLastUpdateMs > 15_000L) {
+            widgetLastUpdateMs = now
+            RutaAppWidgetProvider.updateAll(this)
+        }
+
         if (!visible) return
         render()
     }

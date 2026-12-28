@@ -53,6 +53,7 @@
 
         <activity android:name="dev.codesurgen.ruta.MainActivity" android:exported="true"
             android:launchMode="singleTop"
+            android:supportsPictureInPicture="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density|fontScale|locale|layoutDirection|colorMode|fontWeightAdjustment|assetsPaths">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
@@ -72,5 +73,26 @@
                 <action android:name="android.service.notification.NotificationListenerService"/>
             </intent-filter>
         </service>
+
+        <!-- Zero-dependency read-only content provider for sharing exported CSV/GPX/ZIP/PNG files. -->
+        <provider
+            android:name="dev.codesurgen.ruta.RutaFileProvider"
+            android:authorities="dev.codesurgen.ruta.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true"/>
+
+        <!-- Home-screen widget showing cached Front/Rear battery, range, status, and parked time. -->
+        <receiver
+            android:name="dev.codesurgen.ruta.RutaAppWidgetProvider"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+                <action android:name="dev.codesurgen.ruta.ACTION_WIDGET_REFRESH"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/ruta_widget_info"/>
+        </receiver>
     </application>
 </manifest>

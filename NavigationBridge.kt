@@ -229,6 +229,11 @@ object NavBridge {
 
     private fun onFix(location: Location) {
         if (!locationOn) return
+        val acc = if (location.hasAccuracy()) location.accuracy else 999f
+        val alt = if (location.hasAltitude()) location.altitude else null
+        val spdKmh = if (location.hasSpeed()) location.speed * 3.6 else 0.0
+        AppTelemetryHub.updateLocation(location.latitude, location.longitude, alt, acc)
+        app?.let { GeofenceManager.onLocationUpdate(it, location.latitude, location.longitude, acc, spdKmh) }
         odometer.add(
             location.elapsedRealtimeNanos / 1_000_000, location.latitude, location.longitude,
             if (location.hasAccuracy()) location.accuracy.toDouble() else Double.NaN,
@@ -264,12 +269,17 @@ class MapsNavigationListener : NotificationListenerService() {
         NavBridge.connected(true)
         runCatching { activeNotifications.orEmpty().filter { it.packageName == MAPS }.forEach(::onMapsNotification) }
         PhoneBridge.listenerConnected(this)
+        MediaArtworkBridge.start(applicationContext)
     }
 
-    override fun onListenerDisconnected() { activeKey = null; NavBridge.connected(false); PhoneBridge.listenerDisconnected() }
+    override fun onListenerDisconnected() { activeKey = null; NavBridge.connected(false); PhoneBridge.listenerDisconnected(); MediaArtworkBridge.stop() }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        if (sbn.packageName == MAPS) onMapsNotification(sbn) else PhoneBridge.notificationPosted(this, sbn)
+        if (sbn.packageName == MAPS) onMapsNotification(sbn)
+        else {
+            PhoneBridge.notificationPosted(this, sbn)
+            MediaArtworkBridge.onNotificationPosted(applicationContext, sbn)
+        }
     }
 
     private fun onMapsNotification(sbn: StatusBarNotification) {
@@ -294,7 +304,10 @@ class MapsNavigationListener : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         if (sbn.key == activeKey) { activeKey = null; NavBridge.end() }
-        if (sbn.packageName != MAPS) PhoneBridge.notificationRemoved(this, sbn)
+        if (sbn.packageName != MAPS) {
+            PhoneBridge.notificationRemoved(this, sbn)
+            MediaArtworkBridge.onNotificationRemoved(sbn)
+        }
     }
 
     companion object { const val MAPS = "com.google.android.apps.maps" }
