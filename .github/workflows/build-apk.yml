@@ -1,0 +1,150 @@
+# Builds and signs an installable Ruta Vida VX2 Plus APK without modifying build.sh or ci.yml.
+# Uses permanent GitHub Secrets when all four are configured; otherwise falls back to an
+# ephemeral keystore in /tmp/ so you can install and test immediately.
+name: Build Signed APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      KOTLIN_VERSION: "2.4.21"
+      ANDROID_BUILD_TOOLS: "36.0.0"
+      ANDROID_PLATFORM: "android-36"
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Kotlin compiler
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/kotlinc.zip" \
+            "https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VERSION}/kotlin-compiler-${KOTLIN_VERSION}.zip"
+          unzip -q "$RUNNER_TEMP/kotlinc.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/kotlinc/bin" >> "$GITHUB_PATH"
+          echo "KOTLIN_LIB=$RUNNER_TEMP/kotlinc/lib" >> "$GITHUB_ENV"
+
+      - name: Install Android build-tools 36 and platform 36
+        run: |
+          SDKM="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin | sort -V | tail -1)/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "build-tools;${ANDROID_BUILD_TOOLS}" "platforms;${ANDROID_PLATFORM}"
+          echo "ANDROID_SDK=$ANDROID_HOME" >> "$GITHUB_ENV"
+
+      - name: Build unsigned APK
+        run: |
+          bash build.sh --unsigned
+          mapfile -t apks < <(find dist -maxdepth 1 -type f -name '*-unsigned.apk' | sort)
+          if [[ ${#apks[@]} -ne 1 ]]; then
+            echo "Expected exactly 1 unsigned APK in dist/, found ${#apks[@]}: ${apks[*]}" >&2
+            exit 1
+          fi
+          echo "UNSIGNED_APK=${apks[0]}" >> "$GITHUB_ENV"
+          echo "Found unsigned APK: ${apks[0]}"
+
+      - name: Align and sign APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS}"
+          ALIGNED_APK="/tmp/ruta-aligned.apk"
+          if "$BT/zipalign" -c -P 16 4 "$UNSIGNED_APK" >/dev/null 2>&1; then
+            cp "$UNSIGNED_APK" "$ALIGNED_APK"
+          else
+            "$BT/zipalign" -f -P 16 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+          fi
+
+          if [[ -n "${ANDROID_KEYSTORE_BASE64}" && -n "${ANDROID_KEYSTORE_PASSWORD}" && -n "${ANDROID_KEY_ALIAS}" && -n "${ANDROID_KEY_PASSWORD}" ]]; then
+            KS_FILE="/tmp/ruta-release.jks"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KS_FILE"
+            SIGNED_APK="dist/ruta-vx2-signed.apk"
+            KEY_ALIAS="$ANDROID_KEY_ALIAS"
+            export KS_PASS="$ANDROID_KEYSTORE_PASSWORD"
+            export KEY_PASS="$ANDROID_KEY_PASSWORD"
+            KEY_MODE="release"
+            echo "Signing with permanent GitHub Secrets release keystore -> $SIGNED_APK"
+          else
+            KS_FILE="/tmp/ruta-test.jks"
+            rm -f "$KS_FILE"
+            EPHEMERAL_PASS="$(openssl rand -hex 24)"
+            KEY_ALIAS="ruta-test"
+            export KS_PASS="$EPHEMERAL_PASS"
+            export KEY_PASS="$EPHEMERAL_PASS"
+            keytool -genkeypair -noprompt \
+              -keystore "$KS_FILE" \
+              -alias "$KEY_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 365 \
+              -storepass:env KS_PASS \
+              -keypass:env KEY_PASS \
+              -dname "CN=Ruta VX2 Test Build, O=Local Test, C=IN"
+            SIGNED_APK="dist/ruta-vx2-test-signed.apk"
+            KEY_MODE="temporary"
+            echo "::warning::Signing with a TEMPORARY test keystore in /tmp/. Configure ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD secrets for permanent upgrade-compatible builds."
+          fi
+
+          rm -f "$SIGNED_APK"
+          "$BT/apksigner" sign \
+            --ks "$KS_FILE" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KS_PASS \
+            --key-pass env:KEY_PASS \
+            --v1-signing-enabled false \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --v4-signing-enabled false \
+            --alignment-preserved \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_APK"
+
+          rm -f "$KS_FILE" "$ALIGNED_APK"
+          echo "SIGNED_APK=$SIGNED_APK" >> "$GITHUB_ENV"
+          echo "KEY_MODE=$KEY_MODE" >> "$GITHUB_ENV"
+
+      - name: Verify signed APK
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS}"
+          "$BT/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$SIGNED_APK"
+          "$BT/zipalign" -c -P 16 4 "$SIGNED_APK"
+          SIZE_BYTES="$(wc -c < "$SIGNED_APK")"
+          SHA256="$(sha256sum "$SIGNED_APK" | awk '{print $1}')"
+          {
+            echo "### Ruta Vida VX2 Plus APK"
+            echo ""
+            echo "- **File:** \`$(basename "$SIGNED_APK")\`"
+            echo "- **Artifact:** \`ruta-vx2-apk\` (retention: 14 days)"
+            echo "- **Size:** $((SIZE_BYTES / 1024)) KB"
+            echo "- **SHA-256:** \`$SHA256\`"
+            if [[ "$KEY_MODE" == "temporary" ]]; then
+              echo ""
+              echo "> **Warning:** Signed with a **temporary test keystore** generated in \`/tmp/\`. Each run generates a different key, so installing a later test build requires uninstalling the previous test build first. Add \`ANDROID_KEYSTORE_BASE64\`, \`ANDROID_KEYSTORE_PASSWORD\`, \`ANDROID_KEY_ALIAS\`, and \`ANDROID_KEY_PASSWORD\` repository secrets for permanent upgradeable builds."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up any temporary keystores
+        if: always()
+        run: rm -f /tmp/ruta-release.jks /tmp/ruta-test.jks /tmp/ruta-aligned.apk
+
+      - name: Upload signed APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ruta-vx2-apk
+          path: ${{ env.SIGNED_APK }}
+          retention-days: 14
+          if-no-files-found: error
