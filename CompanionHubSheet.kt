@@ -264,6 +264,7 @@ object CompanionHubSheet {
     }
 
     private fun showBackupSheet(host: Host) {
+        val ctx = host.context
         val body = ctx.column().apply { setPadding(ctx.dp(Spacing.L), ctx.dp(Spacing.S), ctx.dp(Spacing.L), ctx.dp(Spacing.L)) }
         val g = ListGroup(ctx)
         g.addView(ListItem(ctx, "Export Rides as GPX", "Plain-text XML via Share Sheet", "route") {

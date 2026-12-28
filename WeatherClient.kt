@@ -6,6 +6,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 data class WeatherSnapshot(
     val fetchedAtMs: Long,
@@ -17,14 +18,15 @@ data class WeatherSnapshot(
     val hasRainWarning: Boolean get() = rainChancePct >= 50
     val hasHeadwindWarning: Boolean get() = windSpeedKmh >= 22.0
 
-    fun advisoryText(): String = when {
-        hasRainWarning && hasHeadwindWarning -> "Rain ($rainChancePct%) + strong wind (${windSpeedKmh.roundToInt()} km/h): expect lower range."
-        hasRainWarning -> "Rain chance $rainChancePct%: wet roads, plan extra braking distance."
-        hasHeadwindWarning -> "Strong wind (${windSpeedKmh.roundToInt()} km/h): headwinds may cut range ~10%."
-        else -> String.format(Locale.US, "%.1f°C · Wind %.0f km/h · Rain %d%%", tempC, windSpeedKmh, rainChancePct)
+    fun advisoryText(): String {
+        val windInt = if (windSpeedKmh.isNaN() || windSpeedKmh.isInfinite()) 0 else windSpeedKmh.roundToInt()
+        return when {
+            hasRainWarning && hasHeadwindWarning -> "Rain ($rainChancePct%) + strong wind ($windInt km/h): expect lower range."
+            hasRainWarning -> "Rain chance $rainChancePct%: wet roads, plan extra braking distance."
+            hasHeadwindWarning -> "Strong wind ($windInt km/h): headwinds may cut range ~10%."
+            else -> String.format(Locale.US, "%.1f°C · Wind %.0f km/h · Rain %d%%", tempC, if (windSpeedKmh.isNaN()) 0.0 else windSpeedKmh, rainChancePct)
+        }
     }
-
-    private fun Double.roundToInt() = kotlin.math.roundToInt()
 }
 
 /**
